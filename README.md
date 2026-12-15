@@ -89,6 +89,8 @@ java -jar server/target/server.jar
 
 Optional arguments: `java -jar server/target/server.jar [port] [database path]`. The defaults are port `5050` and `./data/blackjack`. Accounts and chips are saved in that database, so they're kept when the server restarts. Press **Ctrl+C** to stop the server.
 
+> **Stop the server before rebuilding.** `./mvnw package` overwrites `server.jar`, and a server still running from the old file can fail partway through a round (for example "Could not pay out this round"). Stop it, rebuild, then start it again.
+
 **2. Start a client** in another terminal:
 
 ```bash

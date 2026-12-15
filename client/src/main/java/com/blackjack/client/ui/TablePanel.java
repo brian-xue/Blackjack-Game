@@ -20,7 +20,9 @@ import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.awt.Font;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import javax.swing.BorderFactory;
@@ -66,6 +68,14 @@ public class TablePanel extends JPanel {
     private final Timer countdown;
     private long deadlineMillis;      // 0 = no timer (always in solo)
     private String statusPrefix = ""; // e.g. "Your turn" — the countdown adds " — 23 s"
+
+    // ---- last-round view ----
+    // The server sends the finished table (dealer's cards, everyone's final hands) right before
+    // ROUND_RESULT, and the next betting table clears it straight away. We keep that finished
+    // table and show it, with each hand's outcome, until you place your next bet.
+    private TableSnapshot lastPlayed;             // newest snapshot with cards on the table
+    private TableSnapshot finishedTable;          // the round the last ROUND_RESULT belongs to
+    private Payloads.RoundResult finishedResult;
 
     public TablePanel(GameController controller) {
         super(new BorderLayout());
@@ -133,22 +143,39 @@ public class TablePanel extends JPanel {
             roomLabel.setText("Room " + s.roomCode());
         }
 
-        dealerArea.removeAll();
-        if (s.dealerCards().isEmpty()) {
-            // keep a card's height so the table doesn't jump while betting
-            dealerArea.add(Box.createRigidArea(new Dimension(0, 108)));
-        } else {
-            dealerArea.add(new HandPanel(s.dealerCards(), s.dealerValue()));
+        if (finishedTable != null && !Objects.equals(finishedTable.roomCode(), s.roomCode())) {
+            clearLastRound();   // a different table: the old round doesn't belong here
         }
-
-        List<SeatView> seats = s.seats();
-        seatsArea.removeAll();
-        seatsArea.setLayout(new GridLayout(1, Math.max(1, seats.size()), 8, 0));
-        for(SeatView seat : seats) {
-            seatsArea.add(buildSeatPanel(seat, s));
+        if (s.phase() != RoundPhase.BETTING && !s.dealerCards().isEmpty()) {
+            lastPlayed = s;
+            if (s.phase() == RoundPhase.PLAYER_TURNS) {
+                clearLastRound();   // a new round has been dealt
+            }
         }
 
         SeatView me = mySeat(s);
+
+        // While betting, until you've bet, show how the last round ended instead of an empty table.
+        boolean showLastRound = s.phase() == RoundPhase.BETTING
+                && finishedTable != null && finishedResult != null
+                && (me == null || me.hands().isEmpty());
+        TableSnapshot table = showLastRound ? finishedTable : s;
+
+        dealerArea.removeAll();
+        dealerArea.setBorder(feltBorder(showLastRound ? "Dealer — last round" : "Dealer"));
+        if (table.dealerCards().isEmpty()) {
+            // keep a card's height so the table doesn't jump while betting
+            dealerArea.add(Box.createRigidArea(new Dimension(0, 108)));
+        } else {
+            dealerArea.add(new HandPanel(table.dealerCards(), table.dealerValue()));
+        }
+
+        List<SeatView> seats = showLastRound ? lastRoundSeats(s) : s.seats();
+        seatsArea.removeAll();
+        seatsArea.setLayout(new GridLayout(1, Math.max(1, seats.size()), 8, 0));
+        for(SeatView seat : seats) {
+            seatsArea.add(buildSeatPanel(seat, s, showLastRound ? netByPlayer().get(seat.username()) : null));
+        }
 
         boolean canBet = canBet(s, me);
         controlsLayout.show(controls, canBet ? BET : ACTIONS);
@@ -177,6 +204,8 @@ public class TablePanel extends JPanel {
         if (result == null || result.lines() == null) {
             return;
         }
+        finishedTable = lastPlayed;   // the dealer-turn table that came just before this result
+        finishedResult = result;
         String me = controller.username();
         List<String> parts = new ArrayList<>();
         for (var line : result.lines()){
@@ -199,12 +228,14 @@ public class TablePanel extends JPanel {
     public void stopCountdown() {
         countdown.stop();
         deadlineMillis = 0L;
+        clearLastRound();   // leaving the table
+        lastPlayed = null;
     }
 
     //  helpers
 
     /** Username, chips, tags (host / disconnected / sitting out), and one HandPanel per hand. */
-    private JPanel buildSeatPanel(SeatView seat, TableSnapshot s) {
+    private JPanel buildSeatPanel(SeatView seat, TableSnapshot s, Long lastRoundNet) {
         JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         panel.setOpaque(false);
@@ -222,6 +253,9 @@ public class TablePanel extends JPanel {
             tags.add("sitting out");
         }
         String infoText = seat.chips() + " chips" + (tags.isEmpty() ? "" : " (" + String.join(", ", tags) + ")");
+        if (lastRoundNet != null) {
+            infoText += "   ·   last round " + (lastRoundNet >= 0 ? "+" + lastRoundNet : lastRoundNet);
+        }
         JLabel infoLabel = new JLabel(infoText);
         infoLabel.setForeground(TEXT);
         infoLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -238,6 +272,58 @@ public class TablePanel extends JPanel {
         }
         panel.add(Box.createVerticalGlue());   // spare space goes below the hands
         return panel;
+    }
+
+    /**
+     * The finished round's seats, with each hand's outcome filled in from ROUND_RESULT and the
+     * chips taken from the current table (so balances are up to date). Players who sat the
+     * round out aren't in the finished table, so they aren't shown.
+     */
+    private List<SeatView> lastRoundSeats(TableSnapshot now) {
+        Map<String, Long> chipsNow = new HashMap<>();
+        for (SeatView seat : now.seats()) {
+            chipsNow.put(seat.username(), seat.chips());
+        }
+        List<SeatView> seats = new ArrayList<>();
+        for (SeatView seat : finishedTable.seats()) {
+            if (seat.hands().isEmpty()) {
+                continue;   // sat this round out
+            }
+            List<HandView> hands = new ArrayList<>();
+            for (int i = 0; i < seat.hands().size(); i++) {
+                HandView h = seat.hands().get(i);
+                Payloads.ResultLine line = resultLine(seat.username(), i);
+                hands.add(new HandView(h.cards(), h.value(), h.soft(),
+                        line != null ? line.bet() : h.bet(), h.status(),
+                        line != null ? line.outcome() : h.outcome()));
+            }
+            seats.add(new SeatView(seat.username(), chipsNow.getOrDefault(seat.username(), seat.chips()),
+                    seat.host(), seat.connected(), false, hands, -1, false, Set.of()));
+        }
+        return seats;
+    }
+
+    private Payloads.ResultLine resultLine(String username, int handIndex) {
+        for (Payloads.ResultLine line : finishedResult.lines()) {
+            if (Objects.equals(line.username(), username) && line.handIndex() == handIndex) {
+                return line;
+            }
+        }
+        return null;
+    }
+
+    /** Each player's total chips won or lost last round (split hands added together). */
+    private Map<String, Long> netByPlayer() {
+        Map<String, Long> net = new HashMap<>();
+        for (Payloads.ResultLine line : finishedResult.lines()) {
+            net.merge(line.username(), line.netChange(), Long::sum);
+        }
+        return net;
+    }
+
+    private void clearLastRound() {
+        finishedTable = null;
+        finishedResult = null;
     }
 
     /** own seat in the snapshot, or null. */
