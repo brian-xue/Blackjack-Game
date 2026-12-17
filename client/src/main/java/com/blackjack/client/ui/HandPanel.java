@@ -3,7 +3,9 @@ package com.blackjack.client.ui;
 import com.blackjack.engine.hand.HandStatus;
 import com.blackjack.engine.rules.Outcome;
 import com.blackjack.protocol.HandView;
+import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.util.List;
@@ -17,30 +19,41 @@ public class HandPanel extends JPanel {
 
     /** A player's hand.  */
     public HandPanel(HandView hand, boolean active) {
-        super(new FlowLayout(FlowLayout.LEFT));
+        // cards on top, "value · bet" and the outcome badge on a line underneath, so nothing
+        // wraps out of sight when a seat column is narrow (4 players, 3+ cards)
+        super(new BorderLayout(0, 4));
         setOpaque(false);
 
         List<String> cards = hand.cards();
-        if (cards != null){
+        if (cards != null && !cards.isEmpty()){
+            CardRow row = new CardRow();
             for (String cardLabel : cards) {
-                add(new CardComponent(cardLabel));
+                row.addCard(new CardComponent(cardLabel));
             }
+            add(row, BorderLayout.CENTER);
         }
+        JPanel infoRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        infoRow.setOpaque(false);
         String infoText = formatPlayerInfo(hand);
         if (!infoText.isEmpty()){
             JLabel infoLabel = new JLabel(infoText);
             infoLabel.setForeground(Color.WHITE);
             infoLabel.setFont(infoLabel.getFont().deriveFont(Font.BOLD,13f));
-            add(infoLabel);
+            infoRow.add(infoLabel);
         }
         if (hand.outcome()!=null){
             JLabel badge = createOutcomeBadge(hand.outcome());
-            add(badge);
+            infoRow.add(badge);
         }
+        if (infoRow.getComponentCount() > 0) {
+            add(infoRow, BorderLayout.SOUTH);
+        }
+        // 3 px either way, plus 3 px of padding inside, so the hand doesn't shift when highlighted
         if (active){
-            setBorder(new LineBorder(Color.YELLOW, 3));
+            setBorder(BorderFactory.createCompoundBorder(new LineBorder(Color.YELLOW, 3),
+                    BorderFactory.createEmptyBorder(3, 3, 3, 3)));
         } else {
-            setBorder(BorderFactory.createEmptyBorder(3, 3, 3, 3));
+            setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
         }
     }
 
@@ -60,6 +73,66 @@ public class HandPanel extends JPanel {
             add(valueLabel);
         }
 
+    }
+
+    /**
+     * Lays cards side by side with a small gap; if the row is too narrow for that, the cards
+     * overlap (each one still shows its left edge with the rank and suit), like a dealt hand.
+     */
+    private static final class CardRow extends JPanel {
+        private static final int GAP = 6;
+        private static final int MIN_SHOWN = 22;   // px of each covered card still visible
+
+        private final List<CardComponent> dealt = new java.util.ArrayList<>();   // deal order
+
+        CardRow() {
+            super(null);
+            setOpaque(false);
+        }
+
+        void addCard(CardComponent card) {
+            dealt.add(card);
+            add(card, 0);   // index 0 is painted on top, so the newest card covers the older ones
+        }
+
+        private Dimension cardSize() {
+            return dealt.get(0).getPreferredSize();
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            if (dealt.isEmpty()) {
+                return new Dimension(0, 0);
+            }
+            int n = dealt.size();
+            Dimension card = cardSize();
+            return new Dimension(n * card.width + (n - 1) * GAP, card.height);
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            if (dealt.isEmpty()) {
+                return new Dimension(0, 0);
+            }
+            Dimension card = cardSize();
+            return new Dimension(card.width + (dealt.size() - 1) * MIN_SHOWN, card.height);
+        }
+
+        @Override
+        public void doLayout() {
+            if (dealt.isEmpty()) {
+                return;
+            }
+            int n = dealt.size();
+            Dimension card = cardSize();
+            int step = card.width + GAP;
+            if (n > 1 && getWidth() > 0 && n * card.width + (n - 1) * GAP > getWidth()) {
+                step = Math.max(MIN_SHOWN, (getWidth() - card.width) / (n - 1));
+            }
+            for (int i = 0; i < n; i++) {
+                dealt.get(i).setBounds(i * step, 0, card.width, card.height);
+            }
+        }
     }
 
     // helpers
